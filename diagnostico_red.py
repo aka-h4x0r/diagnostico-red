@@ -10,8 +10,11 @@ import subprocess, threading, time, urllib.request
 from collections import Counter
 from datetime import datetime
 
+import informe
+
 WIN = platform.system() == "Windows"
 reporte = []
+g = {"series": {}, "dns": {}}  # datos para el reporte grafico
 
 
 def say(txt=""):
@@ -53,6 +56,7 @@ def serie(nombre, host, n):
     for _ in range(n):
         muestras.append(ping(host))
         time.sleep(0.2)
+    g["series"][nombre] = muestras
     ok = [x for x in muestras if x is not None]
     r = {"perdida": 100 * (n - len(ok)) / n, "prom": None, "max": None, "jitter": None}
     if ok:
@@ -95,6 +99,7 @@ def wifi(iface):
         _, redes = run(["nmcli", "-t", "-f", "CHAN", "dev", "wifi", "list"])
         canales = re.findall(r"^(\d+)$", redes, re.M)
     if canales:
+        g["canales"] = Counter(canales)
         say("  Redes visibles por canal: " +
             ", ".join(f"canal {c}: {n}" for c, n in sorted(Counter(canales).items(), key=lambda x: int(x[0]))))
     return debil
@@ -169,6 +174,7 @@ def velocidad():
     fin.set()
     hilo.join(timeout=5)
     if total:
+        g["bajada"] = total * 8 / segundos / 1e6
         say(f"  Descarga aprox: {total * 8 / segundos / 1e6:.1f} Mbps (una sola conexion)")
     carga = statistics.median(pings) if total and pings else None
     if carga:
@@ -217,15 +223,48 @@ def librespeed():
         return None
 
 
-def guardar_html(archivo, hallazgos):
-    lista = "".join(f"<li>{html.escape(h)}</li>" for h in hallazgos)
-    detalle = html.escape("\n".join(reporte))
-    with open(archivo, "w", encoding="utf-8") as f:
-        f.write("<!doctype html><meta charset='utf-8'><title>Diagnostico de red</title>"
-                "<style>body{font-family:sans-serif;max-width:800px;margin:2em auto;padding:0 1em}"
-                "pre{background:#f4f4f4;padding:1em;overflow:auto}</style>"
-                f"<h1>Diagnostico de red</h1><h2>Hallazgos</h2><ul>{lista}</ul>"
-                f"<h2>Detalle de las pruebas</h2><pre>{detalle}</pre>")
+def privada(ip):
+    return bool(re.match(r"(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)", ip))
+
+
+def mtu():
+    """Mayor paquete que pasa sin fragmentarse (1500 es lo normal en Ethernet)."""
+    for tam in (1472, 1464, 1452, 1432, 1412, 1372):
+        cmd = ["ping", "-n", "1", "-f", "-l", str(tam), "1.1.1.1"] if WIN else \
+              ["ping", "-c", "1", "-W", "2", "-M", "do", "-s", str(tam), "1.1.1.1"]
+        code, out = run(cmd)
+        if code == 0 and (not WIN or "TTL=" in out.upper()):
+            say(f"  MTU aproximada: {tam + 28}")
+            return tam + 28
+    say("  No se pudo determinar")
+    return None
+
+
+def equipos(iface):
+    """Equipos de la red local. En Linux usa arp-scan (pide sudo); detecta IP repetidas."""
+    lista, macs = [], {}
+    if not WIN and shutil.which("arp-scan"):
+        try:
+            p = subprocess.run(["sudo", "arp-scan", "--localnet", f"--interface={iface}"],
+                               stdout=subprocess.PIPE, text=True, timeout=90)
+            salida = p.stdout
+        except (OSError, subprocess.TimeoutExpired):
+            salida = ""
+        for ip, mac, extra in re.findall(r"^([\d.]+)\t([0-9a-f:]{17})\t?(.*)$", salida, re.M):
+            macs.setdefault(ip, set()).add(mac)
+            lista.append((ip, mac, extra))
+    else:
+        _, salida = run(["arp", "-a"] if WIN else ["ip", "neigh"])
+        patron = r"^\s*([\d.]+)\s+((?:[0-9a-f]{2}-){5}[0-9a-f]{2})" if WIN else \
+                 r"^([\d.]+) .*lladdr ([0-9a-f:]{17})"
+        for ip, mac in re.findall(patron, salida, re.M | re.I):
+            if privada(ip) and not mac.lower().startswith("ff-ff"):
+                lista.append((ip, mac, "visto recientemente"))
+    g["equipos"] = lista
+    say(f"  {len(lista)} respuestas / equipos")
+    for ip, mac, extra in lista:
+        say(f"  {ip:<16}{mac}  {extra}")
+    return [ip for ip, m in macs.items() if len(m) > 1]
 
 
 def main():
@@ -233,6 +272,8 @@ def main():
     ap.add_argument("--servicio", help="dominio o IP de la automatizacion")
     ap.add_argument("--puerto", type=int, default=443)
     ap.add_argument("--paquetes", type=int, default=60)
+    ap.add_argument("--marca", default="RookieSecOps", help="nombre que sale en el reporte")
+    ap.add_argument("--equipos", action="store_true", help="listar equipos (solo con permiso)")
     a = ap.parse_args()
     if a.servicio is None:
         a.servicio = input("Dominio o IP del servicio (Enter para omitir): ").strip()
@@ -256,6 +297,7 @@ def main():
     for nombre, ip in (("Router", gw), ("Cloudflare", "1.1.1.1"), ("Google", "8.8.8.8")):
         if ip:
             ms = consulta_dns(ip)
+            g["dns"][nombre] = ms
             say(f"  {nombre:<10} " + (f"{ms:.0f} ms" if ms is not None else "sin respuesta"))
 
     fallos = 0
@@ -272,6 +314,23 @@ def main():
 
     say("\n[7] Contadores de la interfaz (errores / descartados)")
     errores_interfaz(iface)
+
+    say("\n[8] Tamano de paquete (MTU)")
+    mtu()
+
+    say("\n[9] Doble NAT")
+    saltos = []
+    for linea in reporte:
+        m = re.match(r"\s*(\d+)(?:\.\|--|:)?\s.*?(\d+\.\d+\.\d+\.\d+)", linea)
+        if m and m.group(1) == "2":
+            saltos.append(m.group(2))
+    doble = bool(saltos) and privada(saltos[0])
+    say(f"  {'Posible: el segundo salto es privado (' + saltos[0] + ')' if doble else 'No se detecto'}")
+
+    repetidas = []
+    if a.equipos:
+        say("\n[10] Equipos en la red")
+        repetidas = equipos(iface)
 
     say("\n=== POR DONDE ATACAR ===")
     hallazgos = []
@@ -294,6 +353,12 @@ def main():
     if carga and i_net["prom"] and carga - i_net["prom"] > 100:
         hallazgos.append("La latencia sube mucho con la linea ocupada (bufferbloat): "
                          "revisar quien consume o activar SQM/QoS.")
+    if repetidas:
+        hallazgos.append("IP repetida en dos equipos (" + ", ".join(repetidas) +
+                         "): causa cortes intermitentes. Revisar IPs fijas y DHCP.")
+    if doble:
+        hallazgos.append("Posible doble NAT (dos routers en cadena o CGNAT del proveedor): "
+                         "revisar si afecta las conexiones entrantes.")
     if not hallazgos:
         hallazgos.append("No se vio ninguna falla en ESTA corrida. Si es intermitente, no queda "
                          "descartada: revisar registros del router y repetir a la hora que falla.")
@@ -303,7 +368,20 @@ def main():
     base = f"diagnostico_{datetime.now():%Y%m%d_%H%M%S}"
     with open(base + ".txt", "w", encoding="utf-8") as f:
         f.write("\n".join(reporte))
-    guardar_html(base + ".html", hallazgos)
+    def estado(hay_dato, mal):
+        return "" if not hay_dato else "mal" if mal else "ok"
+
+    ms = lambda v: "-" if v is None else f"{v:.0f} ms"
+    g["tarjetas"] = [
+        ("Router", ms(r and r["prom"]), estado(router_ping, local_mal)),
+        ("Internet", ms(i_net["prom"]), estado(True, internet_mal or i_net["prom"] is None)),
+        ("DNS", "Resuelve" if resuelve else "Falla", estado(True, not resuelve)),
+        ("Servicio", f"{20 - fallos}/20" if a.servicio else "-", estado(bool(a.servicio), fallos)),
+        ("Bajada", f"{g['bajada']:.0f} Mbps" if "bajada" in g else "-", ""),
+        ("Ping con carga", ms(carga), estado(bool(carga and i_net["prom"]),
+                                             carga and i_net["prom"] and carga - i_net["prom"] > 100)),
+    ]
+    informe.generar(base + ".html", g, hallazgos, reporte, a.marca)
     datos = {
         "Router perdida %": r and r["perdida"], "Router ping ms": r and r["prom"],
         "Internet perdida %": i_net["perdida"], "Internet ping ms": i_net["prom"],

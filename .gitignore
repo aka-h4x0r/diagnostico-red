@@ -5,3 +5,4 @@ __pycache__/
 recorrido_*.csv
 diagnostico_*.html
 diagnostico_*.json
+*_cliente.xml

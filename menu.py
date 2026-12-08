@@ -59,7 +59,8 @@ def comparar():
 def main():
     while True:
         print("\n1) Diagnostico completo\n2) Recorrido de senal por puntos"
-              "\n3) Monitor de caidas\n4) Comparar antes / despues\n0) Salir")
+              "\n3) Monitor de caidas\n4) Comparar antes / despues"
+              "\n5) Diagnostico completo + equipos en la red\n0) Salir")
         op = input("Opcion: ").strip()
         if op == "1":
             subprocess.run([sys.executable, str(AQUI / "diagnostico_red.py")])
@@ -74,6 +75,9 @@ def main():
                 pass
         elif op == "4":
             comparar()
+        elif op == "5":
+            if input("Tienes permiso del dueno de la red? (s/n): ").strip().lower() == "s":
+                subprocess.run([sys.executable, str(AQUI / "diagnostico_red.py"), "--equipos"])
         elif op == "0":
             break
 

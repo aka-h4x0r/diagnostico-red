@@ -31,6 +31,7 @@ Sin git: boton **Code > Download ZIP** y doble clic en `instalar.bat` y `correr.
 2. Recorrido de senal por puntos del lugar
 3. Monitor de caidas (Ctrl+C para el resumen)
 4. Comparar antes / despues
+5. Diagnostico + equipos en la red (con permiso; en Linux usa [arp-scan](https://github.com/royhills/arp-scan) y detecta IP repetidas)
 
 Directo, sin menu: `python diagnostico_red.py --servicio dominio.com --puerto 443`
 
@@ -43,3 +44,5 @@ En Linux, el conteo de redes por canal requiere NetworkManager.
   En Arch esta en AUR (`librespeed-cli-bin`).
 - [trippy](https://github.com/fujiapple852/trippy): ruta en vivo, salto por salto (`winget install trippy` en Windows).
 - [wifi-heatmapper](https://github.com/hnykda/wifi-heatmapper): mapa de calor del Wi-Fi sobre un plano.
+
+Ver [GUIA.md](GUIA.md) para entender que puede fallar y como usar el prompt.

@@ -2,3 +2,6 @@ reportes/
 diagnostico_*.txt
 red_*.csv
 __pycache__/
+recorrido_*.csv
+diagnostico_*.html
+diagnostico_*.json

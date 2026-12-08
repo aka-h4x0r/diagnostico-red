@@ -5,7 +5,7 @@ Solo lee y mide: no cambia nada. Guarda un reporte .txt en la carpeta actual.
   python diagnostico_red.py
   python diagnostico_red.py --servicio app.cliente.com --puerto 443
 """
-import argparse, os, platform, random, re, socket, statistics, struct
+import argparse, html, json, os, shutil, platform, random, re, socket, statistics, struct
 import subprocess, threading, time, urllib.request
 from collections import Counter
 from datetime import datetime
@@ -19,10 +19,10 @@ def say(txt=""):
     reporte.append(txt)
 
 
-def run(cmd):
+def run(cmd, limite=25):
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
-                           timeout=25, env=dict(os.environ, LC_ALL="C"))
+                           timeout=limite, env=dict(os.environ, LC_ALL="C"))
         return p.returncode, p.stdout
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
@@ -176,6 +176,58 @@ def velocidad():
     return carga
 
 
+def recorrido_saltos():
+    """Salto por salto hasta internet: muestra donde empieza la perdida o la demora."""
+    if WIN:
+        cmd = ["tracert", "-d", "-h", "8", "-w", "1000", "1.1.1.1"]
+    elif shutil.which("mtr"):
+        cmd = ["mtr", "-n", "-r", "-c", "20", "1.1.1.1"]
+    else:
+        cmd = ["tracepath", "-n", "-m", "8", "1.1.1.1"]
+    _, out = run(cmd, 60)
+    for linea in out.splitlines():
+        if linea.strip():
+            say("  " + linea.rstrip())
+    if not out.strip():
+        say("  No disponible (en Linux instala mtr)")
+
+
+def errores_interfaz(iface):
+    cmd = ["netstat", "-e"] if WIN else ["ip", "-s", "link", "show", iface or "wlan0"]
+    _, out = run(cmd)
+    for linea in out.splitlines():
+        if linea.strip():
+            say("  " + linea.rstrip())
+
+
+def librespeed():
+    """Usa librespeed-cli si esta instalado (opcional). Devuelve dict o None."""
+    exe = shutil.which("librespeed-cli")
+    if not exe:
+        say("  (Para medir tambien la subida, instala librespeed-cli)")
+        return None
+    _, out = run([exe, "--json"], 90)
+    try:
+        d = json.loads(out)
+        d = d[0] if isinstance(d, list) else d
+        say(f"  librespeed: bajada {d['download']} Mbps | subida {d['upload']} Mbps | ping {d['ping']} ms")
+        return d
+    except (ValueError, KeyError, IndexError, TypeError):
+        say("  librespeed-cli no devolvio un resultado")
+        return None
+
+
+def guardar_html(archivo, hallazgos):
+    lista = "".join(f"<li>{html.escape(h)}</li>" for h in hallazgos)
+    detalle = html.escape("\n".join(reporte))
+    with open(archivo, "w", encoding="utf-8") as f:
+        f.write("<!doctype html><meta charset='utf-8'><title>Diagnostico de red</title>"
+                "<style>body{font-family:sans-serif;max-width:800px;margin:2em auto;padding:0 1em}"
+                "pre{background:#f4f4f4;padding:1em;overflow:auto}</style>"
+                f"<h1>Diagnostico de red</h1><h2>Hallazgos</h2><ul>{lista}</ul>"
+                f"<h2>Detalle de las pruebas</h2><pre>{detalle}</pre>")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--servicio", help="dominio o IP de la automatizacion")
@@ -196,7 +248,7 @@ def main():
 
     say("\n[2] Ping (tarda un poco)")
     r = serie("Router", gw, a.paquetes) if gw else None
-    i = serie("Internet", "1.1.1.1", a.paquetes)
+    i_net = serie("Internet", "1.1.1.1", a.paquetes)
 
     say("\n[3] DNS")
     resuelve = dns_sistema()
@@ -213,17 +265,24 @@ def main():
 
     say("\n[5] Velocidad y latencia bajo carga")
     carga = velocidad()
+    ls = librespeed()
+
+    say("\n[6] Ruta hasta internet")
+    recorrido_saltos()
+
+    say("\n[7] Contadores de la interfaz (errores / descartados)")
+    errores_interfaz(iface)
 
     say("\n=== POR DONDE ATACAR ===")
     hallazgos = []
     router_ping = r is not None and r["prom"] is not None
     local_mal = router_ping and (r["perdida"] > 2 or r["prom"] > 20 or r["jitter"] > 15)
-    internet_mal = i["perdida"] > 2 or (i["jitter"] or 0) > 30
+    internet_mal = i_net["perdida"] > 2 or (i_net["jitter"] or 0) > 30
     if debil:
         hallazgos.append("Senal Wi-Fi debil: acercar el router, poner un access point o usar cable.")
     if local_mal:
         hallazgos.append("Falla entre este equipo y el router: revisar Wi-Fi, canal, cable o el router.")
-    if i["prom"] is None:
+    if i_net["prom"] is None:
         hallazgos.append("Internet no responde al ping: linea caida, proveedor o ping bloqueado.")
     elif internet_mal and not local_mal:
         hallazgos.append("Router bien pero internet inestable: apunta al modem o al proveedor.")
@@ -232,7 +291,7 @@ def main():
     if fallos:
         hallazgos.append("Fallo la conexion al servicio: comparar con datos del telefono. "
                          "Si falla tambien ahi, revisar el servidor.")
-    if carga and i["prom"] and carga - i["prom"] > 100:
+    if carga and i_net["prom"] and carga - i_net["prom"] > 100:
         hallazgos.append("La latencia sube mucho con la linea ocupada (bufferbloat): "
                          "revisar quien consume o activar SQM/QoS.")
     if not hallazgos:
@@ -241,10 +300,20 @@ def main():
     for h in hallazgos:
         say("- " + h)
 
-    archivo = f"diagnostico_{datetime.now():%Y%m%d_%H%M%S}.txt"
-    with open(archivo, "w", encoding="utf-8") as f:
+    base = f"diagnostico_{datetime.now():%Y%m%d_%H%M%S}"
+    with open(base + ".txt", "w", encoding="utf-8") as f:
         f.write("\n".join(reporte))
-    print(f"\nReporte guardado en {archivo}")
+    guardar_html(base + ".html", hallazgos)
+    datos = {
+        "Router perdida %": r and r["perdida"], "Router ping ms": r and r["prom"],
+        "Internet perdida %": i_net["perdida"], "Internet ping ms": i_net["prom"],
+        "Internet jitter ms": i_net["jitter"], "Fallos al servicio": fallos,
+        "Ping bajo carga ms": carga,
+        "Bajada Mbps": ls and ls.get("download"), "Subida Mbps": ls and ls.get("upload"),
+    }
+    with open(base + ".json", "w", encoding="utf-8") as f:
+        json.dump(datos, f)
+    print(f"\nReporte guardado: {base}.txt y {base}.html")
 
 
 if __name__ == "__main__":

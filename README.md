@@ -25,8 +25,21 @@ Sin git: boton **Code > Download ZIP** y doble clic en `instalar.bat` y `correr.
 
 ## Uso
 
-- Revision rapida: `correr.sh --servicio dominio.com --puerto 443` (o `correr.bat`).
-- Registrar caidas por horas: `python monitor_red.py --servicio dominio.com` (Ctrl+C para el resumen).
+`correr.sh` / `correr.bat` abren un menu:
+
+1. Diagnostico completo (reporte .txt y .html para el cliente)
+2. Recorrido de senal por puntos del lugar
+3. Monitor de caidas (Ctrl+C para el resumen)
+4. Comparar antes / despues
+
+Directo, sin menu: `python diagnostico_red.py --servicio dominio.com --puerto 443`
 
 Los reportes quedan en `reportes/` y no se suben al repositorio, porque tienen datos de la red revisada.
 En Linux, el conteo de redes por canal requiere NetworkManager.
+
+## Herramientas opcionales que complementan
+
+- [librespeed-cli](https://github.com/librespeed/speedtest-cli): si esta instalado, el diagnostico mide bajada y subida.
+  En Arch esta en AUR (`librespeed-cli-bin`).
+- [trippy](https://github.com/fujiapple852/trippy): ruta en vivo, salto por salto (`winget install trippy` en Windows).
+- [wifi-heatmapper](https://github.com/hnykda/wifi-heatmapper): mapa de calor del Wi-Fi sobre un plano.

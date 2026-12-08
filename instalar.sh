@@ -2,11 +2,11 @@
 # Instala lo que necesitan los scripts en Arch, Debian/Ubuntu o Fedora.
 set -e
 if command -v pacman >/dev/null; then
-  sudo pacman -S --needed python iputils iproute2 iw
+  sudo pacman -S --needed python iputils iproute2 iw mtr
 elif command -v apt-get >/dev/null; then
-  sudo apt-get update && sudo apt-get install -y python3 iputils-ping iproute2 iw
+  sudo apt-get update && sudo apt-get install -y python3 iputils-ping iproute2 iw mtr-tiny
 elif command -v dnf >/dev/null; then
-  sudo dnf install -y python3 iputils iproute iw
+  sudo dnf install -y python3 iputils iproute iw mtr
 else
   echo "Distro no reconocida: instala python3, ping, ip e iw a mano."; exit 1
 fi

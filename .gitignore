@@ -1,0 +1,4 @@
+reportes/
+diagnostico_*.txt
+red_*.csv
+__pycache__/
